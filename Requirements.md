@@ -1,4 +1,4 @@
-# Resource Usage
+# Requirements
 
 KadiyaDB is a time series database designed for high write throughput and for fast reads for series of data items. KadiyaDB is a low level database which can be embedded into any Go program. An example use case for KadiyaDB is "KadiyaDB for Metrics" which stores time series of numeric metrics and provides client libraries for Go and NodeJS and user interfaces for database administrators.
 
