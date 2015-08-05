@@ -100,3 +100,256 @@ These are the most significant facts affecting memory requirement. Both **block_
 ### Memory Require for Read-Only Epochs
 
 Older epochs are loaded in read-only mode. Read only epochs don't use memory mapping therefore the memory is only required for the in-memory index tree. The above table shows the maximum memory required for given parameters.
+
+## Test Code
+
+### In Memory Index
+
+```
+package main
+
+import (
+	"flag"
+	"fmt"
+	"os"
+	"runtime"
+
+	"github.com/elgs/gostrgen"
+	"github.com/kadirahq/kadiyadb/index"
+)
+
+const (
+	// FormatStr is used when printing test output
+	FormatStr = "Chars: %2d | Fields: %3d, | Items: %6d | Size: %9d\n"
+)
+
+func main() {
+	FieldChars := flag.Int("c", 50, "Number of characters in a field")
+	flag.Parse()
+
+	FieldCounts := []int{1, 5, 10}
+	ItemCounts := []int{0, 1, 10, 100, 1000, 10000, 100000}
+
+	for _, m := range ItemCounts {
+		for _, n := range FieldCounts {
+			size := getMemorySize(*FieldChars, n, m)
+			fmt.Printf(FormatStr, *FieldChars, n, m, size)
+		}
+	}
+}
+
+func getMemorySize(fsize, fcount, icount int) int {
+	writeIndex(fsize, fcount, icount)
+	return readIndex()
+}
+
+func writeIndex(fsize, fcount, icount int) {
+	os.RemoveAll("/tmp/i1")
+
+	options := &index.Options{
+		Path:  "/tmp/i1",
+		ROnly: false,
+	}
+
+	idx, err := index.New(options)
+	if err != nil {
+		panic(err)
+	}
+
+	for i := 0; i < icount; i++ {
+		fields := make([]string, fcount)
+		for i := 0; i < fcount; i++ {
+			randstr, err := gostrgen.RandGen(fsize, gostrgen.All, "", "")
+			if err != nil {
+				panic(err)
+			}
+
+			fields[i] = randstr
+		}
+
+		err = idx.Put(fields, 123)
+		if err != nil {
+			panic(err)
+		}
+	}
+
+	err = idx.Close()
+	if err != nil {
+		panic(err)
+	}
+}
+
+func readIndex() int {
+	options := &index.Options{
+		Path:  "/tmp/i1",
+		ROnly: true,
+	}
+
+	m1 := &runtime.MemStats{}
+	m2 := &runtime.MemStats{}
+
+	runtime.GC()
+	runtime.ReadMemStats(m1)
+
+	idx, err := index.New(options)
+	if err != nil {
+		panic(err)
+	}
+
+	runtime.GC()
+	runtime.ReadMemStats(m2)
+
+	err = idx.Close()
+	if err != nil {
+		panic(err)
+	}
+
+	return int(m2.Alloc - m1.Alloc)
+}
+```
+
+### Index on disk
+
+```
+package main
+
+import (
+	"flag"
+	"fmt"
+
+	"github.com/elgs/gostrgen"
+	"github.com/gogo/protobuf/proto"
+	"github.com/kadirahq/kadiyadb/index"
+)
+
+const (
+	// FormatStr is used when printing test output
+	FormatStr = "Chars: %2d | Fields: %3d | Size: %4d\n"
+)
+
+func main() {
+	FieldChars := flag.Int("c", 50, "Number of characters in a field")
+	flag.Parse()
+
+	FieldCounts := []int{0, 1, 10, 100}
+
+	for _, n := range FieldCounts {
+		size := getDiskSize(*FieldChars, n)
+		fmt.Printf(FormatStr, *FieldChars, n, size)
+	}
+}
+
+// Size is calculated by creating an index item and marshalling it.
+// The value is currently equal to 2 + FieldCounts * (FieldChars+2).
+func getDiskSize(fsize, fcount int) int {
+	item := makeUniqueItem(fsize, fcount)
+	data, err := proto.Marshal(item)
+	if err != nil {
+		panic(err)
+	}
+
+	return len(data)
+}
+
+// Create an index item with random and unique fields
+func makeUniqueItem(fsize, fcount int) *index.Item {
+	fields := make([]string, fcount)
+	for i := 0; i < fcount; i++ {
+		randstr, err := gostrgen.RandGen(fsize, gostrgen.All, "", "")
+		if err != nil {
+			panic(err)
+		}
+
+		fields[i] = randstr
+	}
+
+	return &index.Item{Fields: fields}
+}
+```
+
+### Calculate Requirements
+
+```
+package main
+
+import (
+	"flag"
+	"fmt"
+)
+
+const (
+	// SegmentSize is the size of a segment file
+	SegmentSize = 120 * 1024 * 1024
+
+	// SegmentPrealloc is the threshold value to pre allocate new segment
+	// This is the minimum number of records space to keep available.
+	SegmentPrealloc = 1000
+
+	// IndexFieldOverhead is the number of bytes overhead per field
+	IndexFieldOverhead = 2
+
+	// IndexItemOverhead is the number of bytes overhead per item
+	IndexItemOverhead = 2
+
+	// IndexHeaderSize is the number of bytes used to store index size
+	IndexHeaderSize = 4
+
+	// IndexItemOnTreeSz is the number of bytes required to store an index item
+	// in memory. This number is an estimate and a worst case scenario. This value
+	// is obtained when there are 5 fields and all of them are unique.
+	IndexItemOnTreeSz = 1800
+
+	// BytesPerMB is the number of bytes per megabyte
+	BytesPerMB = 1024 * 1024
+)
+
+func main() {
+	PayloadSize := flag.Int64("p", 12, "Payload size in bytes")
+	RecordLength := flag.Int64("d", 180, "Number of points in a record")
+	RecordCount := flag.Int64("r", 1000000, "Number of records in the database")
+	FieldCount := flag.Int64("f", 5, "Number of fields in index item")
+	FieldChars := flag.Int64("c", 50, "Number of characters in a field")
+	MaxRWEpochs := flag.Int64("rw", 2, "Number of read-write epochs")
+	MaxROEpochs := flag.Int64("ro", 10, "Number of read-write epochs")
+	flag.Parse()
+
+	RecordSize := *RecordLength * *PayloadSize
+	SegmentLength := SegmentSize / RecordSize
+
+	SegmentCount := (*RecordCount + SegmentPrealloc) / SegmentLength
+	if (*RecordCount+SegmentPrealloc)%SegmentLength != 0 {
+		SegmentCount++
+	}
+
+	TotalBlockSize := SegmentCount * SegmentSize
+
+	IndexFieldSize := *FieldChars + IndexFieldOverhead
+	IndexItemSize := *FieldCount*IndexFieldSize + IndexItemOverhead
+	IndexItemOnDisk := IndexHeaderSize + IndexItemSize
+
+	TotalIndexSize := *RecordCount * IndexItemOnDisk
+	TotalIndexTreeSize := *RecordCount * IndexItemOnTreeSz
+
+	RWEpochMemory := TotalBlockSize + TotalIndexSize + TotalIndexTreeSize
+	ROEpochMemory := TotalIndexTreeSize
+
+	fmt.Println("\n** Parameters **")
+	fmt.Printf("PayloadSize:     %8d bytes \n", PayloadSize)
+	fmt.Printf("RecordLength:    %8d points \n", RecordLength)
+	fmt.Printf("RecordCount:     %8d records \n", RecordCount)
+	fmt.Printf("FieldCount:      %8d fields \n", FieldCount)
+	fmt.Printf("FieldChars:      %8d chars \n", FieldChars)
+	fmt.Printf("MaxRWEpochs:     %8d epochs \n", MaxRWEpochs)
+	fmt.Printf("MaxROEpochs:     %8d epochs \n", MaxROEpochs)
+
+	fmt.Println("\n** Disk Space Requirements **")
+	fmt.Printf("Total Segment Size: %12d MB \n", TotalBlockSize/BytesPerMB)
+	fmt.Printf("Total Index Size:   %12d MB \n", TotalIndexSize/BytesPerMB)
+
+	fmt.Println("\n** Memory Requirements **")
+	fmt.Printf("Memory Per RW Epoch: %12d MB \n", RWEpochMemory/BytesPerMB)
+	fmt.Printf("Memory Per RO Epoch: %12d MB \n", ROEpochMemory/BytesPerMB)
+	fmt.Printf("Total Memory for RW: %12d MB \n", RWEpochMemory**MaxRWEpochs/BytesPerMB)
+	fmt.Printf("Total Memory for RO: %12d MB \n", ROEpochMemory**MaxROEpochs/BytesPerMB)
+}
+```
