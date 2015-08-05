@@ -1,5 +1,3 @@
-# Benchmarks
-
 This article benchmarks different aspects of KadiraDB. For all benchmarks given below, database engine parameters are kept realistic as possible.
 
 ## Settings
