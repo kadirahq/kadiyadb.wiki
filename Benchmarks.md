@@ -41,3 +41,6 @@ To test write throughput, 10 million data points were saved to the database. Wri
 
 * **Total Time**: - - seconds
 * **Throughput**: - - - - - tps
+
+For more details check the code used for this benchmark.
+https://gist.github.com/mnmtanish/87de03dc5e81839b1396
